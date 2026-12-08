@@ -88,6 +88,14 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Lua 沙箱：AI 对战功能执行玩家上传的脚本。
+             该 jar 自带完整实现、无传递依赖，离线构建不会被额外拉取。 -->
+        <dependency>
+            <groupId>org.luaj</groupId>
+            <artifactId>luaj-jse</artifactId>
+            <version>3.0.1</version>
+        </dependency>
+
         <!-- 测试 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
