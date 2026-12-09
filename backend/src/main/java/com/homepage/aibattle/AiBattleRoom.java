@@ -147,6 +147,13 @@ public class AiBattleRoom {
                 members.remove(key);
                 refreshPhase();
             }
+
+            // 人都走光了就把房间恢复成初始态。否则下一个进来的人会看到
+            // 上一局的残局，而且因为阶段还停在 FINISHED，上传脚本的入口是隐藏的，
+            // 单人房间里会卡住什么都做不了。
+            if (members.isEmpty()) {
+                resetStateLocked();
+            }
             broadcastStateLocked();
         }
         if (toClose != null) {
@@ -291,16 +298,8 @@ public class AiBattleRoom {
             if (phase == Phase.PLAYING) {
                 throw new IllegalArgumentException("对局进行中，无法重开");
             }
-            phase = Phase.LOBBY;
-            board = new int[Sandbox.SIZE][Sandbox.SIZE];
-            lastMove = null;
-            moveNo = 0;
-            result = null;
-            abortReason = null;
-            abortLoser = null;
-            for (Member m : members.values()) {
-                m.ready = false;
-            }
+            resetStateLocked();
+            refreshPhase();
             broadcastStateLocked();
         }
     }
@@ -449,6 +448,20 @@ public class AiBattleRoom {
             }
         }
         phase = allHaveScripts ? Phase.READY : Phase.LOBBY;
+    }
+
+    /** 把对局相关状态清空，只保留成员。调用方需持有本对象的锁 */
+    private void resetStateLocked() {
+        phase = Phase.LOBBY;
+        board = new int[Sandbox.SIZE][Sandbox.SIZE];
+        lastMove = null;
+        moveNo = 0;
+        result = null;
+        abortReason = null;
+        abortLoser = null;
+        for (Member m : members.values()) {
+            m.ready = false;
+        }
     }
 
     private void broadcastStateLocked() {
