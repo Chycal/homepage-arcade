@@ -45,7 +45,12 @@
                 {{ state.members[i - 1].scriptName || '未上传脚本' }}
               </div>
               <div class="ab-seat-state" :class="{ on: state.members[i - 1].ready }">
-                {{ state.members[i - 1].ready ? '已准备' : '未准备' }}
+                <template v-if="canOperate">
+                  {{ state.members[i - 1].ready ? '已准备' : '未准备' }}
+                </template>
+                <template v-else-if="state.members[i - 1].color">
+                  {{ state.members[i - 1].color === 1 ? '执黑先行' : '执白后行' }}
+                </template>
               </div>
             </template>
             <template v-else>
