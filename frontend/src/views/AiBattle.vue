@@ -73,11 +73,7 @@
             {{ myScriptName ? '当前：' + myScriptName : '尚未上传' }}
           </span>
         </div>
-        <p class="ab-tip">
-          脚本必须定义 <code>function move(state)</code>，返回
-          <code>{ row = r, col = c }</code>。坐标 1–15，棋盘
-          <code>state.board[1..15][1..15]</code>，0 空 / 1 黑 / 2 白。
-        </p>
+
         <div class="ab-actions">
           <button
             class="ab-btn ab-btn-primary"
@@ -87,6 +83,116 @@
             {{ myReady ? '取消准备' : '准备' }}
           </button>
         </div>
+
+        <div class="ab-divider"></div>
+
+        <h3 class="ab-sub-title">没有脚本？</h3>
+        <p class="ab-tip">
+          点「复制提示词给 AI」，把内容粘给任意大模型，让它按接口写一个 Lua 脚本；
+          也可以直接用下面的示例，一键填入。
+        </p>
+        <div class="ab-actions ab-actions-wrap">
+          <button class="ab-btn ab-btn-accent" @click="copyPrompt">
+            {{ copied ? '已复制 ✓' : '📋 复制提示词给 AI' }}
+          </button>
+          <button
+            v-for="ex in examples"
+            :key="ex.key"
+            class="ab-btn"
+            :disabled="uploading"
+            :title="ex.desc"
+            @click="useExample(ex)"
+          >
+            用示例：{{ ex.name }}
+          </button>
+        </div>
+
+        <button class="ab-docs-toggle" @click="showDocs = !showDocs">
+          {{ showDocs ? '收起接口文档 ▲' : '展开完整接口文档 ▼' }}
+        </button>
+
+        <div v-if="showDocs" class="ab-docs">
+          <h4>必须实现的函数</h4>
+          <pre class="ab-code">function move(state)
+  return { row = 8, col = 8 }   -- 1-based，必须在 1..15
+end</pre>
+
+          <h4>state 字段</h4>
+          <div class="ab-table-wrap">
+            <table class="ab-table">
+              <thead>
+                <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>state.board</code></td><td>table</td>
+                  <td>15×15 二维表，<code>board[row][col]</code>，下标 <b>1..15</b></td>
+                </tr>
+                <tr>
+                  <td><code>state.me</code></td><td>number</td>
+                  <td>本方执子：<b>1 黑 / 2 白</b></td>
+                </tr>
+                <tr>
+                  <td><code>state.turn</code></td><td>number</td>
+                  <td>已落子总数，第一手为 0</td>
+                </tr>
+                <tr>
+                  <td><code>state.last</code></td><td>table / nil</td>
+                  <td>
+                    对手上一手 <code>{row, col}</code>；
+                    <b>第一手时是 nil</b>，直接取 <code>.row</code> 会报错
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>state.history</code></td><td>table</td>
+                  <td>完整棋谱，每项 <code>{row, col, player}</code>，按时间顺序</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="ab-tip">格子取值：<code>0</code> 空、<code>1</code> 黑、<code>2</code> 白。</p>
+
+          <h4>返回值</h4>
+          <ul class="ab-list">
+            <li>返回 <code>{ row = r, col = c }</code>，坐标 <b>1-based</b>，范围 1..15</li>
+            <li>必须落在空点上</li>
+            <li>棋盘下满时返回 <code>nil</code></li>
+          </ul>
+
+          <h4>对局规则</h4>
+          <ul class="ab-list">
+            <li>15×15，黑棋先行；横竖斜任一方向连成 5 子或以上即胜</li>
+            <li>无禁手规则</li>
+            <li>每局随机分配黑白，不能假设自己先手</li>
+          </ul>
+
+          <h4>可用的函数</h4>
+          <p class="ab-tip">
+            只有 <code>base</code>、<code>table</code>、<code>string</code>、<code>math</code> 四个标准库。
+            可以用 <code>log(...)</code> 输出调试信息（会显示在本页）。
+          </p>
+          <p class="ab-tip ab-warn-tip">
+            <b>不可用</b>：<code>os</code> <code>io</code> <code>require</code>
+            <code>dofile</code> <code>loadfile</code> <code>load</code>
+            <code>print</code> <code>collectgarbage</code>。
+            用 <code>print</code> 调试会直接报 <code>attempt to call a nil value</code>，请改用 <code>log</code>。
+          </p>
+
+          <h4>失败条件（任意一条立即判负）</h4>
+          <ul class="ab-list">
+            <li>脚本抛出错误</li>
+            <li>单步思考超过 <b>200 毫秒</b></li>
+            <li>内存占用超过 <b>64MB</b></li>
+            <li>返回越界坐标，或落在已有棋子上</li>
+          </ul>
+
+          <h4>其它限制</h4>
+          <ul class="ab-list">
+            <li>单文件，不能 <code>require</code> 其它文件；脚本不超过 64K 字符</li>
+            <li>脚本进程在整个对局期间存活，可以用全局变量跨手累积信息</li>
+            <li>上传的脚本 30 分钟内有效，每人最多保留 5 份</li>
+          </ul>
+        </div>
       </section>
 
       <!-- 棋盘 -->
@@ -95,17 +201,42 @@
           {{ state.phase === 'PLAYING' ? '对局进行中' : '对局结果' }}
           <span v-if="state.moveNo" class="ab-moveno">第 {{ state.moveNo }} 手</span>
         </h2>
-        <div class="ab-board-wrap">
-          <div class="ab-board">
-            <div
-              v-for="(cell, idx) in flatBoard"
-              :key="idx"
-              class="ab-cell"
-              :class="{ last: isLast(idx) }"
-            >
-              <span v-if="cell === 1" class="ab-piece black"></span>
-              <span v-else-if="cell === 2" class="ab-piece white"></span>
+
+        <p v-if="statusText" class="ab-status">{{ statusText }}</p>
+
+        <div class="ab-play">
+          <div class="ab-board-wrap">
+            <div class="ab-board">
+              <div
+                v-for="(cell, idx) in flatBoard"
+                :key="idx"
+                class="ab-cell"
+                :class="{ last: isLast(idx) }"
+              >
+                <span v-if="cell === 1" class="ab-piece black"></span>
+                <span v-else-if="cell === 2" class="ab-piece white"></span>
+              </div>
             </div>
+          </div>
+
+          <div class="ab-side">
+            <div class="ab-side-title">着法记录</div>
+            <div ref="moveList" class="ab-moves">
+              <div v-for="m in moveRows" :key="m.no" class="ab-move">
+                <span class="ab-move-no">{{ m.no }}</span>
+                <span class="ab-stone" :class="m.color"></span>
+                <span class="ab-move-name">{{ m.name }}</span>
+                <span class="ab-move-pos">({{ m.row }},{{ m.col }})</span>
+              </div>
+              <div v-if="!moveRows.length" class="ab-move-empty">等待第一手…</div>
+            </div>
+
+            <template v-if="lastLogs.length">
+              <div class="ab-side-title ab-side-title-gap">AI 输出（本手）</div>
+              <div class="ab-logs">
+                <div v-for="(l, i) in lastLogs" :key="i" class="ab-log-line">{{ l }}</div>
+              </div>
+            </template>
           </div>
         </div>
 
@@ -121,14 +252,13 @@
           <button class="ab-btn ab-btn-primary" @click="restart">再来一局</button>
         </div>
       </section>
-
-      <p v-if="state.phase === 'PLAYING'" class="ab-live">● 正在实时直播双方落子…</p>
     </template>
   </div>
 </template>
 
 <script>
 import { isLoggedIn, getAccessToken, authFetch } from '@/utils/auth'
+import { AI_PROMPT, EXAMPLES } from '@/utils/aibattleGuide'
 
 const SIZE = 15
 
@@ -146,7 +276,14 @@ export default {
       uploadedScriptName: null,
       ws: null,
       reconnectTimer: null,
-      closed: false
+      closed: false,
+      // 对局过程
+      moves: [],
+      lastLogs: [],
+      logHistory: [],
+      showDocs: false,
+      copied: false,
+      examples: EXAMPLES
     }
   },
   computed: {
@@ -191,6 +328,27 @@ export default {
       if (r.winner === 0) return '平局'
       const name = (this.state.members || []).find((m) => m.color === r.winner)
       return name ? `${name.username} 获胜` : (r.winner === 1 ? '黑棋获胜' : '白棋获胜')
+    },
+    /** 着法列表：每一手是谁、下的哪个点 */
+    moveRows() {
+      return this.moves.map((m, i) => {
+        const member = (this.state.members || []).find((x) => x.color === m.player)
+        return {
+          no: i + 1,
+          color: m.player === 1 ? 'black' : 'white',
+          name: member ? member.username : (m.player === 1 ? '黑方' : '白方'),
+          row: m.row,
+          col: m.col
+        }
+      })
+    },
+    statusText() {
+      if (this.state.phase !== 'PLAYING') return ''
+      if (!this.moves.length) return '对局开始，等待第一手…'
+      const lastMove = this.moves[this.moves.length - 1]
+      const nextColor = lastMove.player === 1 ? 2 : 1
+      const next = (this.state.members || []).find((m) => m.color === nextColor)
+      return `第 ${this.moves.length} 手已落，等待 ${next ? next.username : '对手'} 思考…`
     }
   },
   mounted() {
@@ -242,14 +400,39 @@ export default {
         this.myUserId = msg.userId
       } else if (msg.type === 'state') {
         this.state = msg
+        if (msg.history) {
+          // 重连或刷新后，用服务端棋谱重建着法列表
+          this.moves = msg.history.map((m) => ({ row: m.row, col: m.col, player: m.player }))
+        } else if (msg.phase === 'LOBBY' || msg.phase === 'READY') {
+          this.moves = []
+          this.lastLogs = []
+          this.logHistory = []
+        }
       } else if (msg.type === 'step') {
-        this.state.board = msg.board
-        this.state.moveNo = msg.moveNo
-        this.state.lastMove = { row: msg.row, col: msg.col }
-        this.state.phase = 'PLAYING'
+        this.onStep(msg)
       } else if (msg.type === 'error') {
         this.errorText = msg.message
       }
+    },
+    onStep(msg) {
+      this.state.board = msg.board
+      this.state.moveNo = msg.moveNo
+      this.state.lastMove = { row: msg.row, col: msg.col }
+      this.state.phase = 'PLAYING'
+
+      // 只追加，避免重连后重复计数
+      if (msg.moveNo === this.moves.length + 1) {
+        this.moves.push({ row: msg.row, col: msg.col, player: msg.player })
+      }
+      this.lastLogs = msg.logs || []
+      if (this.lastLogs.length) {
+        this.logHistory = this.logHistory.concat(this.lastLogs).slice(-30)
+      }
+      this.$nextTick(this.scrollMovesToBottom)
+    },
+    scrollMovesToBottom() {
+      const el = this.$refs.moveList
+      if (el) el.scrollTop = el.scrollHeight
     },
     syncMyId() {
       // 仅作为兜底：正常路径由服务端的 joined 消息直接告知 userId
@@ -269,7 +452,12 @@ export default {
     },
     async onFileChange(e) {
       const file = e.target.files && e.target.files[0]
+      if (this.$refs.fileInput) this.$refs.fileInput.value = ''
       if (!file) return
+      await this.uploadFile(file)
+    },
+    /** 上传并自动选中；文件选择与「使用示例」共用 */
+    async uploadFile(file) {
       this.uploading = true
       this.errorText = ''
       try {
@@ -288,7 +476,21 @@ export default {
         this.errorText = '上传失败：' + err.message
       } finally {
         this.uploading = false
-        if (this.$refs.fileInput) this.$refs.fileInput.value = ''
+      }
+    },
+    /** 把内置示例当作文件上传，省得用户先存盘 */
+    async useExample(ex) {
+      if (this.uploading) return
+      const file = new File([ex.code], ex.filename, { type: 'text/plain' })
+      await this.uploadFile(file)
+    },
+    async copyPrompt() {
+      try {
+        await navigator.clipboard.writeText(AI_PROMPT)
+        this.copied = true
+        setTimeout(() => { this.copied = false }, 2500)
+      } catch (e) {
+        this.errorText = '浏览器不允许自动复制，请手动选中提示词复制'
       }
     },
     toggleReady() {
@@ -596,6 +798,222 @@ export default {
   padding: 40px 20px;
 }
 
+/* ===== 对局过程：棋盘 + 着法记录 ===== */
+.ab-play {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 18px;
+  align-items: start;
+}
+
+.ab-play .ab-board {
+  width: 100%;
+  max-width: 420px;
+}
+
+.ab-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ab-side-title {
+  font-size: 12.5px;
+  color: #666;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.ab-side-title-gap {
+  margin-top: 12px;
+}
+
+.ab-moves {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid #eee;
+  border-radius: 8px;
+  background: #fcfcfc;
+  padding: 4px 8px;
+}
+
+.ab-move {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  border-bottom: 1px dashed #f0f0f0;
+  font-size: 13px;
+}
+.ab-move:last-child {
+  border-bottom: none;
+}
+
+.ab-move-no {
+  width: 20px;
+  text-align: right;
+  color: #aaa;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.ab-move-name {
+  flex: 1;
+  min-width: 0;
+  color: #333;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ab-move-pos {
+  color: #666;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.ab-move-empty {
+  color: #aaa;
+  text-align: center;
+  padding: 18px 0;
+  font-size: 13px;
+}
+
+.ab-logs {
+  max-height: 150px;
+  overflow-y: auto;
+  background: #f7f9ff;
+  border: 1px solid #e6ecff;
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.ab-log-line {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #4a5568;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.ab-status {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #3b5bdb;
+  background: #f2f5ff;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+/* ===== 接口文档 ===== */
+.ab-divider {
+  height: 1px;
+  background: #f0f0f0;
+  margin: 16px 0;
+}
+
+.ab-sub-title {
+  font-size: 13.5px;
+  margin: 0 0 6px;
+  color: #2c3e50;
+}
+
+.ab-actions-wrap {
+  flex-wrap: wrap;
+}
+
+.ab-btn-accent {
+  background: #2e7d32;
+  border-color: #2e7d32;
+  color: #fff;
+}
+.ab-btn-accent:hover:not(:disabled) {
+  background: #256428;
+  color: #fff;
+}
+
+.ab-docs-toggle {
+  margin-top: 14px;
+  background: none;
+  border: none;
+  color: #4a6cf7;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.ab-docs-toggle:hover {
+  text-decoration: underline;
+}
+
+.ab-docs {
+  margin-top: 10px;
+  border-top: 1px solid #f0f0f0;
+  padding-top: 4px;
+}
+
+.ab-docs h4 {
+  font-size: 13.5px;
+  margin: 16px 0 6px;
+  color: #2c3e50;
+}
+
+.ab-code {
+  background: #f6f8fa;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-x: auto;
+  margin: 0;
+}
+
+.ab-table-wrap {
+  overflow-x: auto;
+}
+
+.ab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.ab-table th,
+.ab-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #f0f0f0;
+  vertical-align: top;
+}
+.ab-table th {
+  background: #fafafa;
+  color: #666;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ab-list {
+  margin: 6px 0;
+  padding-left: 20px;
+  font-size: 12.5px;
+  color: #555;
+  line-height: 1.9;
+}
+
+.ab-tip code,
+.ab-list code,
+.ab-table code {
+  background: #f2f4f7;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 12px;
+}
+
+.ab-warn-tip {
+  background: #fffaf0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: #8a6d3b;
+}
+
 @media (max-width: 640px) {
   .ab-page {
     padding: 16px 12px 80px;
@@ -612,6 +1030,13 @@ export default {
   }
   .ab-card {
     padding: 14px 15px;
+  }
+  /* 棋盘与着法记录在手机上改为上下排列 */
+  .ab-play {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ab-moves {
+    max-height: 220px;
   }
 }
 </style>

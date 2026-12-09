@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.luaj.vm2.Globals;
 
@@ -47,6 +49,9 @@ public final class MatchRunner {
     /** 返回错误 */
     public static final String ERR = "ERR";
 
+    /** 脚本 log(...) 的输出，可出现在 MOVE/ERR 之前，条数不限但受沙箱上限约束 */
+    public static final String LOG = "LOG";
+
     /** 要求退出 */
     public static final String QUIT = "QUIT";
 
@@ -74,7 +79,8 @@ public final class MatchRunner {
             return;
         }
 
-        Globals g = Sandbox.newGlobals(budgetMs * 1_000_000L);
+        List<String> logs = new ArrayList<>();
+        Globals g = Sandbox.newGlobals(budgetMs * 1_000_000L, logs);
         try {
             Sandbox.loadScript(g, source, args[0]);
         } catch (RuntimeException e) {
@@ -84,13 +90,13 @@ public final class MatchRunner {
         out.println(READY);
 
         try {
-            serve(g, out);
+            serve(g, out, logs);
         } catch (IOException e) {
             // 父进程关闭管道属于正常退出路径，不当作错误
         }
     }
 
-    private static void serve(Globals g, PrintStream out) throws IOException {
+    private static void serve(Globals g, PrintStream out, List<String> logs) throws IOException {
         BufferedReader in = new BufferedReader(
                 new InputStreamReader(System.in, StandardCharsets.UTF_8));
         String line;
@@ -105,11 +111,11 @@ public final class MatchRunner {
                 out.println(ERR + " 未知指令");
                 continue;
             }
-            handleTurn(g, out, line);
+            handleTurn(g, out, logs, line);
         }
     }
 
-    private static void handleTurn(Globals g, PrintStream out, String line) {
+    private static void handleTurn(Globals g, PrintStream out, List<String> logs, String line) {
         String[] f = line.split(" ");
         if (f.length < 6) {
             out.println(ERR + " TURN 参数不足");
@@ -142,12 +148,41 @@ public final class MatchRunner {
         }
         int[] last = (lastRow > 0 && lastCol > 0) ? new int[]{lastRow, lastCol} : null;
 
-        Sandbox.MoveResult r = Sandbox.ask(g, board, player, turn, last);
+        // 第 7 段是棋谱（"r,c,p;r,c,p"），缺省或 "-" 表示空
+        List<int[]> history = parseHistory(f.length > 6 ? f[6] : null);
+
+        logs.clear();
+        Sandbox.MoveResult r = Sandbox.ask(g, board, player, turn, last, history);
+
+        // 日志先发，再发终结行；父进程读到 MOVE/ERR 才认为本步结束
+        for (String logLine : logs) {
+            out.println(LOG + " " + logLine);
+        }
         if (r.isOk()) {
             out.println(MOVE + " " + r.row + " " + r.col);
         } else {
             out.println(ERR + " " + r.error);
         }
+    }
+
+    /** "5,5,1;6,6,2" -> List<int[]>；空或 "-" 返回空列表 */
+    private static List<int[]> parseHistory(String encoded) {
+        List<int[]> out = new ArrayList<>();
+        if (encoded == null || encoded.isEmpty() || "-".equals(encoded)) {
+            return out;
+        }
+        for (String item : encoded.split(";")) {
+            String[] p = item.split(",");
+            if (p.length != 3) {
+                continue;
+            }
+            try {
+                out.add(new int[]{Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])});
+            } catch (NumberFormatException ignored) {
+                // 坏数据直接跳过，不影响本步
+            }
+        }
+        return out;
     }
 
     /** 棋盘编码，供父进程使用 */

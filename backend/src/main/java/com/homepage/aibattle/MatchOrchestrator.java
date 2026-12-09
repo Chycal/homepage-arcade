@@ -125,6 +125,7 @@ public final class MatchOrchestrator implements AutoCloseable {
         int player = BLACK;
         int[] last = null;
         int moves = 0;
+        List<int[]> history = new ArrayList<>();
 
         while (moves < SIZE * SIZE) {
             boolean aTurn = (player == BLACK) == aIsBlack;
@@ -133,13 +134,15 @@ public final class MatchOrchestrator implements AutoCloseable {
 
             String payload = MatchRunner.TURN + " " + player + " " + moves + " "
                     + (last == null ? "0 0" : last[0] + " " + last[1]) + " "
-                    + MatchRunner.encode(board);
+                    + MatchRunner.encode(board) + " "
+                    + encodeHistory(history);
 
             long t0 = System.nanoTime();
             String reply;
+            List<String> logs = new ArrayList<>();
             try {
                 cur.send(payload);
-                reply = cur.awaitReply(replyTimeoutMs);
+                reply = readReply(cur, logs);
             } catch (IOException e) {
                 return finish(listener, forfeit(result, aTurn, side,
                         "与子进程通信失败: " + e.getMessage(), moves));
@@ -183,11 +186,12 @@ public final class MatchOrchestrator implements AutoCloseable {
 
             board[row - 1][col - 1] = player;
             last = mv;
+            history.add(new int[]{row, col, player});
             moves++;
 
             if (listener != null) {
                 try {
-                    listener.onMove(board, player, row, col, moves);
+                    listener.onMove(board, player, row, col, moves, logs);
                 } catch (RuntimeException e) {
                     // 广播失败不能影响对局进行
                 }
@@ -207,6 +211,47 @@ public final class MatchOrchestrator implements AutoCloseable {
         result.moves = moves;
         result.finished = true;
         return finish(listener, result);
+    }
+
+    /**
+     * 读一步的响应。子进程可能先发若干行 LOG，最后才是 MOVE 或 ERR，
+     * 因此要读到终结行为止；总时长仍受同一个超时约束。
+     */
+    private String readReply(Child child, List<String> logsOut) {
+        long deadline = System.currentTimeMillis() + replyTimeoutMs;
+        while (true) {
+            long remain = deadline - System.currentTimeMillis();
+            if (remain <= 0) {
+                return null;
+            }
+            String line = child.awaitReply(remain);
+            if (line == null || line.equals(EOF_MARK)) {
+                return line;
+            }
+            if (line.startsWith(MatchRunner.LOG)) {
+                String text = line.substring(MatchRunner.LOG.length()).trim();
+                if (!text.isEmpty()) {
+                    logsOut.add(text);
+                }
+                continue;
+            }
+            return line;
+        }
+    }
+
+    /** 棋谱编码为 "r,c,p;r,c,p" */
+    private static String encodeHistory(List<int[]> history) {
+        if (history.isEmpty()) {
+            return "-";
+        }
+        StringBuilder sb = new StringBuilder(history.size() * 7);
+        for (int[] mv : history) {
+            if (sb.length() > 0) {
+                sb.append(';');
+            }
+            sb.append(mv[0]).append(',').append(mv[1]).append(',').append(mv[2]);
+        }
+        return sb.toString();
     }
 
     private Result finish(MoveListener listener, Result r) {
@@ -282,8 +327,12 @@ public final class MatchOrchestrator implements AutoCloseable {
         default void onStart() {
         }
 
-        /** 落下第 moveNo 手 */
-        void onMove(int[][] board, int player, int row, int col, int moveNo);
+        /**
+         * 落下第 moveNo 手。
+         *
+         * @param logs 该方脚本在这一步里通过 {@code log(...)} 输出的内容
+         */
+        void onMove(int[][] board, int player, int row, int col, int moveNo, List<String> logs);
 
         /** 对局结束（正常结束与判负都会回调） */
         default void onFinish(Result r) {

@@ -87,6 +87,8 @@ public class AiBattleRoom {
     private int[][] board = new int[Sandbox.SIZE][Sandbox.SIZE];
     private int[] lastMove;
     private int moveNo;
+    /** 本局棋谱，每项 {row, col, player}；供前端列出每一手 */
+    private final List<int[]> history = new ArrayList<>();
     private MatchOrchestrator.Result result;
 
     /** 本局 A 方是否执黑（开局时随机，消除固定先手优势） */
@@ -356,6 +358,7 @@ public class AiBattleRoom {
             board = new int[Sandbox.SIZE][Sandbox.SIZE];
             lastMove = null;
             moveNo = 0;
+            history.clear();
             result = null;
             abortReason = null;
             abortLoser = null;
@@ -382,13 +385,15 @@ public class AiBattleRoom {
             }
             MatchOrchestrator.MoveListener listener = new MatchOrchestrator.MoveListener() {
                 @Override
-                public void onMove(int[][] b, int player, int row, int col, int no) {
+                public void onMove(int[][] b, int player, int row, int col, int no,
+                                   java.util.List<String> logs) {
                     // 直播节奏：睡在锁外，避免阻塞 WS 线程
                     sleepQuietly(settings.stepDelayMs);
                     synchronized (AiBattleRoom.this) {
                         board = copyBoard(b);
                         lastMove = new int[]{row, col};
                         moveNo = no;
+                        history.add(new int[]{row, col, player});
                         Map<String, Object> step = new LinkedHashMap<>();
                         step.put("type", "step");
                         step.put("row", row);
@@ -396,6 +401,9 @@ public class AiBattleRoom {
                         step.put("player", player);
                         step.put("moveNo", no);
                         step.put("board", boardAsList(b));
+                        if (logs != null && !logs.isEmpty()) {
+                            step.put("logs", new ArrayList<>(logs));
+                        }
                         broadcastLocked(step);
                     }
                 }
@@ -456,6 +464,7 @@ public class AiBattleRoom {
         board = new int[Sandbox.SIZE][Sandbox.SIZE];
         lastMove = null;
         moveNo = 0;
+        history.clear();
         result = null;
         abortReason = null;
         abortLoser = null;
@@ -518,6 +527,17 @@ public class AiBattleRoom {
         msg.put("maxMembers", MAX_MEMBERS);
         msg.put("board", boardAsList(board));
         msg.put("moveNo", moveNo);
+        if (!history.isEmpty()) {
+            List<Map<String, Object>> hist = new ArrayList<>();
+            for (int[] mv : history) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("row", mv[0]);
+                item.put("col", mv[1]);
+                item.put("player", mv[2]);
+                hist.add(item);
+            }
+            msg.put("history", hist);
+        }
         if (lastMove != null) {
             Map<String, Object> lm = new LinkedHashMap<>();
             lm.put("row", lastMove[0]);

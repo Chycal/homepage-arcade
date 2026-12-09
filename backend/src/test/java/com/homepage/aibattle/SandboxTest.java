@@ -190,6 +190,70 @@ class SandboxTest {
         }
 
         @Test
+        @DisplayName("state.last 在第一手是 nil，不会误判成 {0,0}")
+        void lastIsNilOnFirstMove() {
+            Globals g = newGlobals();
+            Sandbox.loadScript(g,
+                    "function move(state) "
+                            + "  if state.last == nil then return { row = 8, col = 8 } end "
+                            + "  return { row = 1, col = 1 } end",
+                    "last");
+
+            Sandbox.MoveResult r = Sandbox.ask(g, new int[Sandbox.SIZE][Sandbox.SIZE], 1, 0, null);
+            assertThat(r.isOk()).isTrue();
+            assertThat(r.row).isEqualTo(8);
+            assertThat(r.col).isEqualTo(8);
+        }
+
+        @Test
+        @DisplayName("state.history 按顺序传给脚本")
+        void historyIsPassed() {
+            Globals g = newGlobals();
+            Sandbox.loadScript(g,
+                    "function move(state) "
+                            + "  local first = state.history[1] "
+                            + "  return { row = first.row, col = first.col + 1 } end",
+                    "hist");
+
+            int[][] board = new int[Sandbox.SIZE][Sandbox.SIZE];
+            board[4][5] = 1;   // 历史第一手 (5,6)
+            java.util.List<int[]> history = new java.util.ArrayList<>();
+            history.add(new int[]{5, 6, 1});
+
+            Sandbox.MoveResult r = Sandbox.ask(g, board, 2, 1, new int[]{5, 6}, history);
+            assertThat(r.isOk()).isTrue();
+            assertThat(r.row).isEqualTo(5);
+            assertThat(r.col).isEqualTo(7);
+        }
+
+        @Test
+        @DisplayName("log(...) 收集到内存里，不写 stdout")
+        void logIsCollected() {
+            java.util.List<String> logs = new java.util.ArrayList<>();
+            Globals g = Sandbox.newGlobals(BUDGET_MS * 1_000_000L, logs);
+            Sandbox.loadScript(g,
+                    "function move(state) log('score', 42) return { row = 8, col = 8 } end", "log");
+
+            Sandbox.MoveResult r = Sandbox.ask(g, new int[Sandbox.SIZE][Sandbox.SIZE], 1, 0, null);
+            assertThat(r.isOk()).isTrue();
+            assertThat(logs).containsExactly("score\t42");
+        }
+
+        @Test
+        @DisplayName("log 条数受上限约束，刷屏不会撑爆通信协议")
+        void logIsBounded() {
+            java.util.List<String> logs = new java.util.ArrayList<>();
+            Globals g = Sandbox.newGlobals(BUDGET_MS * 1_000_000L, logs);
+            Sandbox.loadScript(g,
+                    "function move(state) for i = 1, 500 do log(i) end "
+                            + "return { row = 8, col = 8 } end",
+                    "spam");
+
+            Sandbox.ask(g, new int[Sandbox.SIZE][Sandbox.SIZE], 1, 0, null);
+            assertThat(logs).hasSize(Sandbox.MAX_LOG_LINES);
+        }
+
+        @Test
         @DisplayName("state 里的棋盘是 1-based，且能读到自己与对手的棋子")
         void boardIsOneBased() {
             Globals g = newGlobals();

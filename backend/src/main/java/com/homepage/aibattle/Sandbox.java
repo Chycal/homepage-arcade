@@ -14,6 +14,9 @@ import org.luaj.vm2.lib.DebugLib;
 import org.luaj.vm2.lib.MathLib;
 import org.luaj.vm2.lib.StringLib;
 import org.luaj.vm2.lib.TableLib;
+import org.luaj.vm2.lib.VarArgFunction;
+
+import java.util.List;
 
 /**
  * 受限 Lua 运行环境，供「AI 对战」执行玩家上传的五子棋脚本。
@@ -63,6 +66,13 @@ public final class Sandbox {
      * @param budgetNanos 单步执行的纳秒预算
      */
     public static Globals newGlobals(long budgetNanos) {
+        return newGlobals(budgetNanos, null);
+    }
+
+    /**
+     * @param logSink 脚本 {@code log(...)} 的输出收集处；为 null 时日志直接丢弃
+     */
+    public static Globals newGlobals(long budgetNanos, List<String> logSink) {
         Globals g = new Globals();
 
         // 标准库加载时都会执行 env.get("package").get("loaded").set(...) 登记自己。
@@ -82,6 +92,10 @@ public final class Sandbox {
         for (String name : BANNED_GLOBALS) {
             g.set(name, LuaValue.NIL);
         }
+
+        // 唯一允许的输出通道：print 被摘掉了，用受控的 log 代替。
+        // 输出收集到内存里随对局回显，不会写到子进程 stdout 污染通信协议。
+        g.set("log", new LogFunction(logSink));
 
         // 编译器与解释器都是 Java 侧内部组件，不会向脚本暴露任何东西。
         LuaC.install(g);       // 源码 -> 字节码；不装会报 "No compiler."
@@ -113,16 +127,28 @@ public final class Sandbox {
         }
     }
 
+    /** 单步允许的日志条数上限，防止脚本刷屏 */
+    static final int MAX_LOG_LINES = 20;
+
+    /** 单条日志的字符上限 */
+    static final int MAX_LOG_CHARS = 200;
+
+    public static MoveResult ask(Globals g, int[][] board, int player, int turn, int[] last) {
+        return ask(g, board, player, turn, last, null);
+    }
+
     /**
      * 让脚本走一步。
      *
-     * @param board  当前棋盘，0 空 / 1 黑 / 2 白
-     * @param player 本方执子
-     * @param turn   已落子数
-     * @param last   对手上一手（1-based），无则 null
+     * @param board   当前棋盘，0 空 / 1 黑 / 2 白
+     * @param player  本方执子
+     * @param turn    已落子数
+     * @param last    对手上一手（1-based），无则 null（脚本侧 state.last 为 nil）
+     * @param history 完整棋谱，每项 {row, col, player}；可为 null
      * @return 总是返回非 null；合法时 row/col 为 1-based 坐标，否则带 error
      */
-    public static MoveResult ask(Globals g, int[][] board, int player, int turn, int[] last) {
+    public static MoveResult ask(Globals g, int[][] board, int player, int turn,
+                                 int[] last, List<int[]> history) {
         ((DeadlineLib) g.debuglib).resetClock();
 
         LuaTable state = new LuaTable();
@@ -134,6 +160,18 @@ public final class Sandbox {
             lastT.set("row", last[0]);
             lastT.set("col", last[1]);
             state.set("last", lastT);
+        }
+        if (history != null) {
+            LuaTable hist = new LuaTable();
+            int i = 1;
+            for (int[] mv : history) {
+                LuaTable item = new LuaTable();
+                item.set("row", mv[0]);
+                item.set("col", mv[1]);
+                item.set("player", mv[2]);
+                hist.set(i++, item);
+            }
+            state.set("history", hist);
         }
 
         LuaValue ret;
@@ -178,6 +216,44 @@ public final class Sandbox {
             t.set(r + 1, rowT);
         }
         return t;
+    }
+
+    /**
+     * 受控的调试输出：{@code log("...")} 会把参数拼成一行收集起来，随对局回显给玩家。
+     *
+     * <p>print 被摘掉了（它会写子进程 stdout，污染与父进程的通信协议），
+     * 所以给一个只往内存里写的替代。条数与长度都设上限，防止脚本刷屏。
+     */
+    static final class LogFunction extends VarArgFunction {
+
+        private final List<String> sink;
+
+        LogFunction(List<String> sink) {
+            this.sink = sink;
+        }
+
+        @Override
+        public Varargs invoke(Varargs args) {
+            if (sink == null) {
+                return LuaValue.NIL;
+            }
+            if (sink.size() >= MAX_LOG_LINES) {
+                return LuaValue.NIL;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 1; i <= args.narg(); i++) {
+                if (i > 1) {
+                    sb.append('\t');
+                }
+                sb.append(args.arg(i).tojstring());
+            }
+            String text = sb.toString().replace('\n', ' ').replace('\r', ' ');
+            if (text.length() > MAX_LOG_CHARS) {
+                text = text.substring(0, MAX_LOG_CHARS) + "…";
+            }
+            sink.add(text);
+            return LuaValue.NIL;
+        }
     }
 
     /** 一步的结果：成功带坐标，失败带原因 */
