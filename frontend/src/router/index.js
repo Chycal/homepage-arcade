@@ -32,6 +32,12 @@ const routes = [
     name: 'LasVegasRules',
     component: () => import('@/views/LasVegasRulesPage.vue'),
     meta: { title: '拉斯维加斯规则 - chycal' }
+  },
+  {
+    path: '/ai-battle',
+    name: 'AiBattle',
+    component: () => import('@/views/AiBattle.vue'),
+    meta: { title: 'AI 对战 - chycal' }
   }
 ]
 

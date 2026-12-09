@@ -22,9 +22,9 @@ import java.util.concurrent.TimeUnit;
  * 判定胜负与超时。它不信任子进程的任何输出——坐标必须界内且落在空点上，
  * 否则直接判负。
  *
- * <p>为什么一人一个子进程而不是一场一个：某个脚本内存爆炸时只会死掉
- * 自己那个进程，对手的进程与对局状态完全不受影响，判负归因也干净。
- * 代价是每场约 2 份 JVM 开销，因此并发数必须由调用方严格控制。
+ * <p>为什么一人一个子进程：某个脚本内存爆炸时只会死掉自己那个进程，
+ * 对手的进程与对局状态完全不受影响，判负归因也干净。代价是每场约 2 份
+ * JVM 开销，因此并发数必须由调用方严格控制。
  *
  * <p>本类不做房间、不做 WebSocket、不碰数据库——那些是房间层的事。
  */
@@ -53,47 +53,73 @@ public final class MatchOrchestrator implements AutoCloseable {
 
     private final Child childA;
     private final Child childB;
-    private final long budgetMs;
+    private final Config config;
     private final long replyTimeoutMs;
 
     /**
      * 启动两个子进程。
      *
-     * @param scriptA  A 方脚本路径
-     * @param scriptB  B 方脚本路径
-     * @param budgetMs 单步预算（毫秒）
-     * @param heapMb   每个子进程的堆上限（MB）
+     * @param scriptA A 方脚本路径
+     * @param scriptB B 方脚本路径
+     * @param config  运行配置
      */
-    public MatchOrchestrator(Path scriptA, Path scriptB, long budgetMs, int heapMb)
-            throws IOException {
-        this.budgetMs = budgetMs;
+    public MatchOrchestrator(Path scriptA, Path scriptB, Config config) throws IOException {
+        this.config = config;
         // 子进程自己会在预算到点时回 ERR，这里再多给一段用于进程调度与管道传输
-        this.replyTimeoutMs = budgetMs + 1_500L;
+        this.replyTimeoutMs = config.budgetMs + 1_500L;
 
-        Child a = null;
-        Child b = null;
+        Child a;
         try {
-            a = new Child(scriptA, budgetMs, heapMb);
-            b = new Child(scriptB, budgetMs, heapMb);
-        } catch (IOException | RuntimeException e) {
-            if (a != null) {
-                a.close();
-            }
-            if (b != null) {
-                b.close();
-            }
-            throw e;
+            a = new Child(scriptA, config);
+        } catch (RuntimeException e) {
+            // 指明是哪一方的脚本起不来，否则房间层只能给出含糊的「对局启动失败」
+            throw new IllegalStateException("A 方脚本启动失败: " + e.getMessage(), e);
         }
+
+        Child b;
+        try {
+            b = new Child(scriptB, config);
+        } catch (IOException | RuntimeException e) {
+            a.close();
+            throw new IllegalStateException("B 方脚本启动失败: " + e.getMessage(), e);
+        }
+
         this.childA = a;
         this.childB = b;
+    }
+
+    /** 兼容旧签名：使用默认配置 */
+    public MatchOrchestrator(Path scriptA, Path scriptB, long budgetMs, int heapMb) throws IOException {
+        this(scriptA, scriptB, Config.of(budgetMs, heapMb));
+    }
+
+    /**
+     * 预检：只启动一个子进程确认脚本能加载（语法正确且定义了 move），随后立即关闭。
+     *
+     * <p>放在「准备」阶段调用，让玩家在上传阶段就能发现问题，
+     * 而不是等开打才看到一个含糊的判负。
+     */
+    public static void preflight(Path script, Config config) throws IOException {
+        Child c = new Child(script, config);
+        c.close();
+    }
+
+    /** 兼容旧签名 */
+    public Result play(boolean aIsBlack) {
+        return play(aIsBlack, null);
     }
 
     /**
      * 打一局。
      *
      * @param aIsBlack A 方是否执黑先行
+     * @param listener 每落一子回调一次（可空）；用于房间层逐步广播
      */
-    public Result play(boolean aIsBlack) {
+    public Result play(boolean aIsBlack, MoveListener listener) {
+        if (listener != null) {
+            listener.onStart();
+        }
+
         int[][] board = new int[SIZE][SIZE];
         Result result = new Result();
         int player = BLACK;
@@ -115,48 +141,63 @@ public final class MatchOrchestrator implements AutoCloseable {
                 cur.send(payload);
                 reply = cur.awaitReply(replyTimeoutMs);
             } catch (IOException e) {
-                return forfeit(result, aTurn, side, "与子进程通信失败: " + e.getMessage(), moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "与子进程通信失败: " + e.getMessage(), moves));
             }
             long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
             result.maxReplyMs = Math.max(result.maxReplyMs, elapsedMs);
             result.totalReplyMs += elapsedMs;
 
             if (reply == null) {
-                return forfeit(result, aTurn, side,
-                        "超过 " + replyTimeoutMs + "ms 未响应，进程已强制终止", moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "超过 " + replyTimeoutMs + "ms 未响应，进程已强制终止", moves));
             }
             if (reply.equals(EOF_MARK)) {
-                return forfeit(result, aTurn, side, "子进程已退出（可能因内存超限）", moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "子进程已退出（可能因内存超限）", moves));
             }
             if (reply.startsWith(MatchRunner.ERR)) {
-                return forfeit(result, aTurn, side, reply.substring(MatchRunner.ERR.length()).trim(), moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        reply.substring(MatchRunner.ERR.length()).trim(), moves));
             }
             if (!reply.startsWith(MatchRunner.MOVE)) {
-                return forfeit(result, aTurn, side, "无法解析的响应: " + reply, moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "无法解析的响应: " + reply, moves));
             }
 
             int[] mv = parseMove(reply);
             if (mv == null) {
-                return forfeit(result, aTurn, side, "无法解析的坐标: " + reply, moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "无法解析的坐标: " + reply, moves));
             }
             int row = mv[0];
             int col = mv[1];
             if (row < 1 || row > SIZE || col < 1 || col > SIZE) {
-                return forfeit(result, aTurn, side, "坐标越界: (" + row + "," + col + ")", moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "坐标越界: (" + row + "," + col + ")", moves));
             }
             if (board[row - 1][col - 1] != EMPTY) {
-                return forfeit(result, aTurn, side, "目标点已有棋子: (" + row + "," + col + ")", moves);
+                return finish(listener, forfeit(result, aTurn, side,
+                        "目标点已有棋子: (" + row + "," + col + ")", moves));
             }
 
             board[row - 1][col - 1] = player;
             last = mv;
             moves++;
 
+            if (listener != null) {
+                try {
+                    listener.onMove(board, player, row, col, moves);
+                } catch (RuntimeException e) {
+                    // 广播失败不能影响对局进行
+                }
+            }
+
             if (checkWin(board, row - 1, col - 1, player)) {
                 result.winner = player;
                 result.moves = moves;
                 result.finished = true;
-                return result;
+                return finish(listener, result);
             }
             player = (player == BLACK) ? WHITE : BLACK;
         }
@@ -165,7 +206,18 @@ public final class MatchOrchestrator implements AutoCloseable {
         result.winner = 0;
         result.moves = moves;
         result.finished = true;
-        return result;
+        return finish(listener, result);
+    }
+
+    private Result finish(MoveListener listener, Result r) {
+        if (listener != null) {
+            try {
+                listener.onFinish(r);
+            } catch (RuntimeException e) {
+                // 同上，通知失败不影响结果
+            }
+        }
+        return r;
     }
 
     private Result forfeit(Result r, boolean aTurn, String side, String reason, int moves) {
@@ -223,6 +275,50 @@ public final class MatchOrchestrator implements AutoCloseable {
         childB.close();
     }
 
+    /** 逐子回调，供房间层做「直播」式广播 */
+    public interface MoveListener {
+
+        /** 对局开始 */
+        default void onStart() {
+        }
+
+        /** 落下第 moveNo 手 */
+        void onMove(int[][] board, int player, int row, int col, int moveNo);
+
+        /** 对局结束（正常结束与判负都会回调） */
+        default void onFinish(Result r) {
+        }
+    }
+
+    /**
+     * 运行配置。
+     *
+     * <p>{@code sandboxUser} 非空时，子进程通过 {@code runuser -u <用户> --}
+     * 降权运行。这是纵深防御：Lua 沙箱挡住越权访问，降权保证万一被绕过
+     * 也拿不到 root。注意降权后子进程必须能读到 runner jar 与脚本文件。
+     */
+    public static final class Config {
+
+        /** 单步预算（毫秒） */
+        public long budgetMs = 200L;
+
+        /** 每个子进程堆上限（MB） */
+        public int heapMb = 64;
+
+        /** 子进程 classpath；为空则沿用当前进程的 java.class.path */
+        public String runnerClasspath;
+
+        /** 降权用户；为空表示不降权 */
+        public String sandboxUser;
+
+        public static Config of(long budgetMs, int heapMb) {
+            Config c = new Config();
+            c.budgetMs = budgetMs;
+            c.heapMb = heapMb;
+            return c;
+        }
+    }
+
     /**
      * 子进程通道：一行一条消息，用阻塞队列解耦，读线程永远不会卡住调用方。
      * 所有等待都带超时，超时即视为该方失败并由调用方强制终止进程。
@@ -235,8 +331,8 @@ public final class MatchOrchestrator implements AutoCloseable {
         private final StringBuilder stderr = new StringBuilder();
         private volatile boolean closed;
 
-        Child(Path script, long budgetMs, int heapMb) throws IOException {
-            List<String> cmd = buildCommand(script, budgetMs, heapMb);
+        Child(Path script, Config config) throws IOException {
+            List<String> cmd = buildCommand(script, config);
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(false);
             this.process = pb.start();
@@ -340,20 +436,28 @@ public final class MatchOrchestrator implements AutoCloseable {
             process.destroyForcibly();
         }
 
-        private static List<String> buildCommand(Path script, long budgetMs, int heapMb) {
+        private static List<String> buildCommand(Path script, Config config) {
             String javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
-            String classpath = System.getProperty("aibattle.runner.classpath");
+            String classpath = config.runnerClasspath;
             if (classpath == null || classpath.isEmpty()) {
                 classpath = System.getProperty("java.class.path");
             }
-            List<String> cmd = new ArrayList<>(Arrays.asList(
+            List<String> cmd = new ArrayList<>();
+            if (config.sandboxUser != null && !config.sandboxUser.isEmpty()) {
+                // 降权：子进程以低权限用户运行，沙箱被绕过也拿不到 root
+                cmd.add("runuser");
+                cmd.add("-u");
+                cmd.add(config.sandboxUser);
+                cmd.add("--");
+            }
+            cmd.addAll(Arrays.asList(
                     javaBin,
-                    "-Xmx" + heapMb + "m",
+                    "-Xmx" + config.heapMb + "m",
                     "-XX:+ExitOnOutOfMemoryError",
                     "-cp", classpath,
                     MatchRunner.class.getName(),
                     script.toAbsolutePath().toString(),
-                    String.valueOf(budgetMs)));
+                    String.valueOf(config.budgetMs)));
             return cmd;
         }
     }
@@ -398,25 +502,29 @@ public final class MatchOrchestrator implements AutoCloseable {
 
     /**
      * 命令行入口，用于人工/运维冒烟：直接跑一局并打印结果。
-     * 用法：{@code MatchOrchestrator <脚本A> <脚本B> [局数] [预算ms] [堆MB]}
+     * 用法：{@code MatchOrchestrator <脚本A> <脚本B> [局数] [预算ms] [堆MB] [降权用户]}
      */
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
-            System.out.println("用法: MatchOrchestrator <脚本A> <脚本B> [局数=2] [预算ms=200] [堆MB=64]");
+            System.out.println("用法: MatchOrchestrator <脚本A> <脚本B> [局数=2] [预算ms=200] [堆MB=64] [降权用户]");
             return;
         }
         Path a = Paths.get(args[0]);
         Path b = Paths.get(args[1]);
         int games = args.length > 2 ? Integer.parseInt(args[2]) : 2;
-        long budgetMs = args.length > 3 ? Long.parseLong(args[3]) : 200L;
-        int heapMb = args.length > 4 ? Integer.parseInt(args[4]) : 64;
+        Config cfg = Config.of(
+                args.length > 3 ? Long.parseLong(args[3]) : 200L,
+                args.length > 4 ? Integer.parseInt(args[4]) : 64);
+        if (args.length > 5) {
+            cfg.sandboxUser = args[5];
+        }
 
         int aWins = 0;
         int bWins = 0;
         int draws = 0;
         for (int i = 0; i < games; i++) {
             boolean aIsBlack = (i % 2 == 0);
-            try (MatchOrchestrator m = new MatchOrchestrator(a, b, budgetMs, heapMb)) {
+            try (MatchOrchestrator m = new MatchOrchestrator(a, b, cfg)) {
                 Result r = m.play(aIsBlack);
                 System.out.println("第 " + (i + 1) + " 局: " + r);
                 if (r.winner == 0) {

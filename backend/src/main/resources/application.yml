@@ -26,3 +26,18 @@ logging:
   level:
     com.homepage: DEBUG
     org.springframework: INFO
+
+# AI 对战（玩家上传 Lua 脚本互杀）
+aibattle:
+  # 子进程 classpath：指向含 MatchRunner 与 LuaJ 的独立 jar。
+  # 必须显式配置——主应用是 Spring Boot fat jar，类在 BOOT-INF/classes 下，
+  # 直接拿主 jar 当 -cp 是启动不了子进程的。生产环境在 application-local.yml 覆盖。
+  runner-classpath: ${AIBATTLE_RUNNER_CLASSPATH:}
+  # 降权用户：非空时子进程用 runuser 以该身份运行，沙箱被绕过也拿不到 root
+  sandbox-user: ${AIBATTLE_SANDBOX_USER:}
+  # 每个子进程堆上限（MB）
+  heap-mb: 64
+  # 单步思考预算（毫秒）
+  budget-ms: 200
+  # 直播节奏：每步之间的展示延迟（毫秒），0 表示不留延迟
+  step-delay-ms: 300

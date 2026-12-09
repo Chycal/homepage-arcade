@@ -14,6 +14,9 @@
           <router-link to="/las-vegas" class="btn-contact btn-game">
             🎲 拉斯维加斯
           </router-link>
+          <router-link to="/ai-battle" class="btn-contact btn-game">
+            ⚔️ AI 对战
+          </router-link>
           <a v-if="profile.email" :href="'mailto:' + profile.email" class="btn-contact">
             📧 Email
           </a>
